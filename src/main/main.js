@@ -262,7 +262,7 @@ function setupPeer() {
   peer.on('accepted', c => notify('Contact added', `${displayName(c)} accepted your request.`, () => { showWindow(); send('open', { contactId: c.id }); }));
   // 1.12.0: post-quantum subkey — once all your devices can use one, and when another device made it
   peer.on('pq-check', () => { maybeAddPQ().catch(() => {}); send('me', meInfo()); });   // (1.12.1: Settings shows who it's waiting for)
-  peer.on('idkey', armored => { mergeKeyFromDevice(armored).catch(e => console.error('post-quantum key from your other device:', e.message)); });
+  peer.on('idkey', (armored, imported) => { mergeKeyFromDevice(armored, imported).catch(e => console.error('post-quantum key from your other device:', e.message)); });
 }
 
 /* =================================================================
@@ -290,16 +290,43 @@ function maybeAddPQ() {
   })();
   return pqBusy;
 }
-async function mergeKeyFromDevice(armored) {
+async function mergeKeyFromDevice(armored, imported) {
   const v = store.vault.identity;
   if (!v || !identity.unlocked) return;
+  // 1.13.0: remember which subkeys you imported yourself (shown in Settings on every device)
+  const had = v.pqImported || [];
+  const all = [...new Set([...had, ...(imported || [])])].slice(-50);
   const merged = await identity.mergeKey(armored);
+  if (all.length !== had.length) { v.pqImported = all; if (!merged) { store.saveVault(); send('me', meInfo()); } }
   if (!merged) return;
   v.armored = merged;
   store.saveVault(); store.flush();
-  console.log('post-quantum: got the post-quantum subkey from your other device');
+  console.log('post-quantum: got your key (post-quantum subkey changes) from your other device');
   send('me', meInfo());
   if (peer) peer.emit('contacts');
+}
+
+/**
+ * 1.13.0: changing which post-quantum subkey you use (your own, or a new
+ * one from Seal Chat) — only once all your devices run 1.13.0+, so none of
+ * them keeps handing out the old subkey.
+ */
+function pqChangeAllowed() {
+  if (!store.vault.identity || !identity.unlocked) throw new Error('Unlock your key first');
+  if (pqc.backend() === 'off') throw new Error('Post-quantum encryption is turned off on this computer');
+  const behind = peer ? peer.siblingsBelowPQ() : [];
+  if (behind.length) {
+    const e = new Error(`First update Seal Chat on your other ${behind.length === 1 ? 'device' : 'devices'} to 1.13.0 or newer: ${behind.map(d => d.name || d.id.slice(0, 8)).join(', ')}. Open Seal Chat there; once it has updated and come online, try again here.`);
+    e.code = 'DEVICES'; throw e;
+  }
+}
+async function savePqChange(armored, what) {
+  const v = store.vault.identity;
+  v.armored = armored;
+  store.saveVault(); store.flush();
+  console.log('post-quantum: ' + what);
+  if (peer) peer.pqChanged();                 // your other devices get the key; contacts notice the new key state
+  send('me', meInfo());
 }
 
 function displayName(c) { return (c && (c.nick || c.name || c.keyName)) || 'Contact'; }
@@ -329,13 +356,17 @@ function meInfo() {
 
 /** 1.12.1: your post-quantum subkey for Settings — the subkey(s), or why there isn't one yet. */
 function pqInfo() {
-  const subkeys = identity.unlocked ? identity.pq.map(s => ({ fp: s.fp, prettyFp: prettyFp(s.fp), created: s.created ? new Date(s.created).toISOString() : null })) : [];
+  const imported = new Set((store.vault.identity && store.vault.identity.pqImported) || []);
+  // 1.13.0: active subkeys only (+ imported: made in your own PGP program); retired ones are counted
+  const subkeys = identity.unlocked ? identity.pqActive.map(s => ({ fp: s.fp, prettyFp: prettyFp(s.fp), created: s.created ? new Date(s.created).toISOString() : null, imported: imported.has(s.fp) })) : [];
   let waiting = [];
   if (identity.unlocked && !identity.hasPQ && peer) {
     const ok = store.vault.sibPq || {};
     waiting = peer.siblings().filter(d => !(ok[d.id] >= 1)).map(d => d.name || d.id.slice(0, 8));
   }
-  return { name: pqc.NAME, off: pqc.backend() === 'off', locked: !identity.unlocked, subkeys, waiting };
+  const retired = identity.unlocked ? identity.pq.length - identity.pqActive.length : 0;
+  const behind = identity.unlocked && peer ? peer.siblingsBelowPQ().map(d => d.name || d.id.slice(0, 8)) : [];
+  return { name: pqc.NAME, off: pqc.backend() === 'off', locked: !identity.unlocked, subkeys, waiting, retired, behind };
 }
 
 /* =================================================================
@@ -1028,6 +1059,32 @@ function registerIpc() {
     return r.filePath;
   });
   handle('identity:copyPublic', () => { clipboard.writeText(identity.pubArmored); return true; });
+  /* 1.13.0: your own post-quantum subkey (Settings → You) */
+  handle('pq:pickFile', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Choose your exported key (with its post-quantum subkey)', properties: ['openFile'], filters: [{ name: 'PGP key', extensions: ['asc', 'gpg', 'pgp', 'key', 'txt'] }, { name: 'All files', extensions: ['*'] }] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const buf = fs.readFileSync(r.filePaths[0]);
+    if (buf.length > 1024 * 1024) throw new Error('That file is too big to be a key');
+    const head = buf.subarray(0, 4096).toString('latin1');
+    const at = head.indexOf('-----BEGIN PGP');
+    return { name: path.basename(r.filePaths[0]), ...(at >= 0 ? { text: buf.toString('utf8') } : { b64: buf.toString('base64') }) };
+  });
+  handle('pq:import', async ({ text, b64, passphrase } = {}) => {
+    pqChangeAllowed();
+    const input = b64 ? Buffer.from(String(b64), 'base64') : String(text || '');
+    if (!input.length) throw new Error('Paste your exported key, or choose the file');
+    const r = await identity.importPQ(input, passphrase ? String(passphrase) : null);
+    const v = store.vault.identity;
+    v.pqImported = [...new Set([...(v.pqImported || []), r.fp])].slice(-50);
+    await savePqChange(r.armored, 'now using your own post-quantum subkey ' + r.fp.slice(-8) + '; the previous one is retired');
+    return { fp: r.fp, prettyFp: prettyFp(r.fp) };
+  });
+  handle('pq:renew', async () => {
+    pqChangeAllowed();
+    const r = await identity.renewPQ();
+    await savePqChange(r.armored, 'made a new post-quantum subkey ' + r.fp.slice(-8) + '; the previous one is retired');
+    return { fp: r.fp, prettyFp: prettyFp(r.fp) };
+  });
   handle('identity:exportPrivate', async ({ passphrase }) => {
     const v = store.vault.identity;
     await new Identity().load(v.armored, passphrase);       // proves it's you

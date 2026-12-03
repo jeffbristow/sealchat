@@ -117,9 +117,16 @@ async function upgrade(n) {
   ok(!p.siblingsReadyForPQ() && checks === 0, "an older device's 'hi' (no pq) → still wait");
   await p._syncApply({ e: 'hi', pq: 1 }, sib.id);
   ok(p.siblingsReadyForPQ() && checks === 1, "its 'hi' with pq: 1 → ready, and main.js is told to check");
-  let got = null; p.on('idkey', a => { got = a; });
-  await p._syncApply({ e: 'idkey', armored: 'KEY' }, sib.id);
+  // 1.13.0: changing your subkey (your own / a new one) waits for level 2 on every device
+  ok(p.siblingsBelowPQ().map(d => d.name).join() === 'Laptop', 'a 1.12 device (pq: 1) is named as needing 1.13.0 before you change your subkey');
+  await p._syncApply({ e: 'hi', pq: 2 }, sib.id);
+  ok(p.siblingsBelowPQ().length === 0 && checks === 2 && v.sibPq[sib.id] === 2, "after it updates (pq: 2) → changing your subkey is allowed");
+  await p._syncApply({ e: 'hi', pq: 1 }, sib.id);
+  ok(v.sibPq[sib.id] === 2, 'a level is never lowered by an older message');
+  let got = null, gotImp = null; p.on('idkey', (a, imp) => { got = a; gotImp = imp; });
+  await p._syncApply({ e: 'idkey', armored: 'KEY', imported: ['A'.repeat(40), 'not a fingerprint'] }, sib.id);
   ok(got === 'KEY', "an 'idkey' event from your other device is passed to main.js (which merges it)");
+  ok(JSON.stringify(gotImp) === JSON.stringify(['A'.repeat(40)]), "1.13.0: with the subkeys you imported yourself (checked)");
   // the batch carrying the key goes out with classic encryption, others post-quantum
   const seal = jeff.identity.sealFor.bind(jeff.identity);
   const used = [];

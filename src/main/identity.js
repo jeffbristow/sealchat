@@ -115,8 +115,10 @@ class Identity {
   constructor() { this.priv = null; this.pub = null; this.fp = null; this.name = ''; this.pq = []; this._pass = null; this.privArmored = null; this.keyState = null; }
 
   get unlocked() { return !!(this.priv && this.priv.isDecrypted()); }
+  /** 1.13.0: the post-quantum subkeys contacts encrypt to (this.pq also keeps retired ones, for opening older messages). */
+  get pqActive() { return this.pq.filter(s => !s.retired); }
   /** 1.12.0: has a usable post-quantum encryption subkey. */
-  get hasPQ() { return this.pq.length > 0; }
+  get hasPQ() { return this.pqActive.length > 0; }
 
   /** Creates a new key. Returns the armored private key (encrypted with passphrase). */
   static async generate({ name, email, passphrase }) {
@@ -156,9 +158,10 @@ class Identity {
     // 1.12.0: the post-quantum subkeys (unlocked with the same passphrase) go into the key you give out
     this.privArmored = armoredPrivate;
     this._pass = passphrase || '';
-    this.pq = await pqc.ownSubkeys(dec, armoredPrivate, this._pass, checkDate(dec));
+    // 1.13.0: + retired ones (they still open messages sent before; the public key carries their revocation)
+    this.pq = await pqc.ownSubkeys(dec, armoredPrivate, this._pass, checkDate(dec), { keepRetired: true });
     this.pubArmored = await pqc.publicArmored(this.pub, this.pq);
-    this.keyState = pqc.keyState(this.fp, this.pq.map(s => s.fp));
+    this.keyState = pqc.keyState(this.fp, this.pqActive.map(s => s.fp));
     return this;
   }
 
@@ -174,6 +177,28 @@ class Identity {
     await this.load(armored, this._pass);
     if (!this.hasPQ) throw new Error('The new post-quantum subkey could not be read back');
     return armored;
+  }
+
+  /**
+   * 1.13.0: use a post-quantum subkey you made yourself (exported key text
+   * or file bytes; filePass if its subkey has another passphrase). Seal
+   * Chat's own subkey is retired. Returns { armored, fp } — armored to store.
+   */
+  async importPQ(input, filePass) {
+    if (!this.unlocked) throw new Error('Your key is locked');
+    const r = await pqc.importSubkey(this.privArmored, this.priv, this._pass, input, filePass || null, checkDate(this.priv));
+    await this.load(r.armored, this._pass);
+    if (!this.pqActive.some(s => s.fp === r.fp)) throw new Error('The imported subkey could not be read back');
+    return r;
+  }
+
+  /** 1.13.0: a new post-quantum subkey made by Seal Chat; the current one is retired. Returns { armored, fp }. */
+  async renewPQ() {
+    if (!this.unlocked) throw new Error('Your key is locked');
+    const r = await pqc.renewSubkey(this.privArmored, this.priv, this._pass, new Date());
+    await this.load(r.armored, this._pass);
+    if (!this.pqActive.some(s => s.fp === r.fp)) throw new Error('The new post-quantum subkey could not be read back');
+    return r;
   }
 
   /**

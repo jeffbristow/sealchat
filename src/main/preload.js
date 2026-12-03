@@ -11,6 +11,7 @@ const channels = new Set([
   'app:info', 'app:openExternal', 'app:restart', 'app:installUpdate', 'app:reset', 'clipboard:write',
   'setup:state', 'setup:generate', 'setup:pickKeyFile', 'setup:inspectKey', 'setup:importKey', 'setup:restore',
   'identity:unlock', 'identity:setRemember', 'identity:copyPublic', 'identity:exportPrivate',
+  'pq:pickFile', 'pq:import', 'pq:renew',                                  // 1.13.0: your own post-quantum subkey
   'me:get', 'me:copyId', 'tor:status', 'tor:restart', 'tor:log',
   'contacts:list', 'contacts:parse', 'contacts:add', 'contacts:accept', 'contacts:decline', 'contacts:block', 'contacts:unblock',
   'contacts:remove', 'contacts:rename', 'contacts:verify', 'contacts:mute', 'contacts:retry', 'contacts:details', 'contacts:exportKey',

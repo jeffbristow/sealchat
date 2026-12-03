@@ -1,6 +1,35 @@
 =====================================================================
- SEAL CHAT 1.12.2 — private peer-to-peer chat over Tor, with PGP
+ SEAL CHAT 1.13.0 — private peer-to-peer chat over Tor, with PGP
 =====================================================================
+
+WHAT'S NEW IN 1.13.0   (an update file)
+  • Use your own post-quantum subkey. Seal Chat still makes one for you
+    by itself, but if you'd rather make it yourself (in GnuPG, Sequoia or
+    another OpenPGP program), Settings → You → "Use my own subkey…" takes
+    it: export your Seal Chat key with its secret subkeys after adding an
+    ML-KEM-768 + X25519 (RFC 9980, algorithm 35) encryption subkey to it,
+    and choose the file or paste it. If that subkey has a different
+    passphrase, Seal Chat asks for it once and from then on protects the
+    subkey with your Seal Chat passphrase.
+  • Every reason a file can't be used is said plainly: a different key, a
+    v6 key, no post-quantum subkey, only the public part, a revoked or
+    expired subkey, a subkey not signed by your key, or one locked in a
+    way Seal Chat can't open yet (Argon2, AEAD, or kept on a smartcard).
+  • The subkey you used before is RETIRED with a standard OpenPGP
+    revocation: contacts (Seal Chat 1.12.0+ and other OpenPGP programs)
+    stop using it and switch over by themselves, but Seal Chat keeps it
+    to open messages that were already on their way. Your fingerprint and
+    Seal Chat ID don't change. Settings says whether your subkey is "your
+    own (imported)" or "made by Seal Chat", and how many are retired.
+  • "Make a new subkey…" (or "Go back to a Seal Chat subkey…" after an
+    import) makes a fresh one and retires the current one.
+  • Linked devices: the change (and the retirement) goes to all your
+    devices, and an older copy of your key can't bring a retired subkey
+    back. Changing your subkey waits until every linked device runs
+    1.13.0 — Settings names the ones that still need updating.
+  • New tests: test/pqc-import-test.js (in npm test, in Electron and on
+    Node 18) and test/pq-import-ui-test.mjs (npm run test:pq-import-ui,
+    the real app window).
 
 WHAT'S NEW IN 1.12.2   (an update file — please install this one)
   • Fixes 1.12.1, which couldn't start: a typo in src/main/main.js (the

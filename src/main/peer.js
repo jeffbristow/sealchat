@@ -166,7 +166,8 @@ const LOCAL_FIELDS = new Set(['lastError', 'mailboxError', 'lastSeen', 'lastReac
   'keyStale']);                                             // 1.12.0
 const holdTag = fp => crypto.createHash('sha256').update('sealchat-hold-v1|' + String(fp).toUpperCase()).digest('hex').slice(0, 32);
 // 1.12.0: post-quantum encryption (pqc.js). PQ_LEVEL in the device 'hi' = "this device can use post-quantum keys".
-const PQ_LEVEL = 1;
+// 1.13.0: 2 = "also understands retired (revoked) subkeys" — needed before you import your own subkey or make a new one
+const PQ_LEVEL = 2;
 const cleanKh = kh => (typeof kh === 'string' && /^[0-9a-f]{16}$/.test(kh) ? kh : null);
 /** What we know about a contact's key after reading it (info from describePublic; kh = what they advertised). */
 function keyFacts(c, info, kh) {
@@ -1306,10 +1307,16 @@ class Peer extends EventEmitter {
     const ok = this.store.vault.sibPq || {};
     return this.siblings().every(d => ok[d.id] >= 1);
   }
+  /** 1.13.0: your other devices that run Seal Chat older than 1.13.0 (or haven't said yet) — [{ id, name }]. */
+  siblingsBelowPQ(level = PQ_LEVEL) {
+    const ok = this.store.vault.sibPq || {};
+    return this.siblings().filter(d => !(ok[d.id] >= level));
+  }
   /** 1.12.0: your key got a post-quantum subkey → your other devices get the key (contacts notice via kh). */
   pqChanged() {
     const v = this.store.vault;
-    if (v.identity && v.identity.armored) this._syncOut({ e: 'idkey', armored: v.identity.armored });
+    // 1.13.0: + which subkeys you imported yourself (so every device can say so)
+    if (v.identity && v.identity.armored) this._syncOut({ e: 'idkey', armored: v.identity.armored, imported: (v.identity.pqImported || []).slice(0, 50) });
     this.emit('contacts');
   }
 
@@ -1535,12 +1542,13 @@ class Peer extends EventEmitter {
     switch (ev.e) {
       case 'hi': {
         // 1.12.0: "this device can use post-quantum keys" — your key only gets one once all your devices can
-        if (from && Number(ev.pq) >= 1 && !(v.sibPq && v.sibPq[from] >= 1)) { v.sibPq = { ...(v.sibPq || {}), [from]: Number(ev.pq) }; this.store.saveVault(); this.emit('pq-check'); }
+        // 1.13.0: also when a device moves up a level (it updated)
+        if (from && Number(ev.pq) >= 1 && !(v.sibPq && v.sibPq[from] >= Number(ev.pq))) { v.sibPq = { ...(v.sibPq || {}), [from]: Math.min(99, Number(ev.pq)) }; this.store.saveVault(); this.emit('pq-check'); }
         return null;
       }
       case 'full': return null;
       case 'idkey':                                                    // 1.12.0: your key, with a post-quantum subkey your other device made
-        if (typeof ev.armored === 'string' && ev.armored.length < 256 * 1024) this.emit('idkey', ev.armored);
+        if (typeof ev.armored === 'string' && ev.armored.length < 256 * 1024) this.emit('idkey', ev.armored, Array.isArray(ev.imported) ? ev.imported.filter(x => typeof x === 'string' && /^[0-9A-F]{40}$/.test(x)).slice(0, 50) : []);
         return null;
       case 'in': {
         const o = ev.o;

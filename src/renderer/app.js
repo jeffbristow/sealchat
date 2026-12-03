@@ -277,12 +277,19 @@ function renderPqSetting(m) {
   if (!box || !p) return;
   const shortFp = fp => fp.split(' ').slice(-4).join(' ');
   let cls = '', html;
+  // 1.13.0: use your own subkey, or a new one from Seal Chat
+  const own = p.subkeys.some(k => k.imported);
+  const actions = `<div class="pq-actions">
+      <button class="btn mini" data-pq="import">Use my own subkey…</button>
+      ${p.subkeys.length ? `<button class="btn mini" data-pq="renew">${own ? 'Go back to a Seal Chat subkey…' : 'Make a new subkey…'}</button>` : ''}
+    </div>${p.behind && p.behind.length ? `<div class="muted small">To change your subkey, first update Seal Chat on: ${p.behind.map(esc).join(', ')} (1.13.0 or newer).</div>` : ''}`;
   if (p.subkeys.length) {
     cls = 'on';
     const k = p.subkeys[0];
     html = `<b>Post-quantum encryption: on</b>
       <div>Your key has an ${esc(p.name)} encryption subkey${p.subkeys.length > 1 ? ` (${p.subkeys.length}, made on different devices)` : ''}. Contacts on Seal Chat 1.12.0 or newer encrypt their messages to you with it. Your fingerprint and Seal Chat ID didn't change.</div>
-      <div class="muted small">Subkey <span class="mono selectable" title="${esc(k.prettyFp)}">…${esc(shortFp(k.prettyFp))}</span></div>`;   // (no date: subkeys are dated a day back, for PCs whose clocks run behind)
+      <div class="muted small">Subkey <span class="mono selectable" title="${esc(k.prettyFp)}">…${esc(shortFp(k.prettyFp))}</span> · ${k.imported ? '<b style="display:inline">your own</b> (imported)' : 'made by Seal Chat'}${p.retired ? ` · ${p.retired} older ${p.retired === 1 ? 'subkey' : 'subkeys'} retired (kept only to open older messages)` : ''}</div>
+      ${actions}`;   // (no date: subkeys are dated a day back, for PCs whose clocks run behind)
   } else if (p.off) {
     html = '<b>Post-quantum encryption: off</b><div class="muted small">Turned off on this computer (SEALCHAT_PQC=off).</div>';
   } else if (p.locked) {
@@ -292,10 +299,65 @@ function renderPqSetting(m) {
     html = `<b>Post-quantum encryption: waiting for your other ${p.waiting.length === 1 ? 'device' : 'devices'}</b>
       <div>Your key gets its post-quantum subkey once all your devices run Seal Chat 1.12.0 or newer. Still waiting for: <b style="display:inline">${p.waiting.map(esc).join(', ')}</b>. Open Seal Chat there and let it update; it's added within a few minutes after they come online.</div>`;
   } else {
-    html = '<b>Post-quantum encryption: being added…</b><div class="muted small">Your key gets its post-quantum subkey in a moment.</div>';
+    html = '<b>Post-quantum encryption: being added…</b><div class="muted small">Your key gets its post-quantum subkey in a moment.</div>' + actions;
   }
   box.className = 'pq-box pq-set ' + cls;
   box.innerHTML = `<span class="pq-ic" aria-hidden="true">🛡</span><div>${html}</div>`;
+  box.onclick = e => {
+    const b = e.target.closest('[data-pq]');
+    if (b) b.dataset.pq === 'import' ? pqImportDialog(m.prettyFp || (me && me.prettyFp) || '') : pqRenewDialog(own);
+  };
+}
+
+/* 1.13.0: use a post-quantum subkey made in your own PGP program */
+function pqImportDialog(fp) {
+  let picked = null;
+  const tail = String(fp).split(' ').slice(-2).join(' ');
+  modal({
+    title: 'Use your own post-quantum subkey',
+    wide: true,
+    html: `<p class="muted small">Instead of the subkey Seal Chat made, use one you made yourself in another OpenPGP program (for example GnuPG or Sequoia). It has to be an <b style="display:inline">ML-KEM-768 + X25519</b> (RFC 9980) encryption subkey on <b style="display:inline">your Seal Chat key</b>${tail ? ` — fingerprint ending <span class="mono">${esc(tail)}</span>` : ''}, a v4 key. Export that key <i>with its secret subkeys</i> and choose the file, or paste it.</p>
+      <p class="muted small">Your current post-quantum subkey is then retired: contacts stop using it, but Seal Chat keeps it to open messages already on their way. Your Seal Chat ID doesn't change. The imported subkey is protected with your Seal Chat passphrase from then on.</p>
+      <p><button class="btn" id="pqFile" type="button">Choose file…</button> <span id="pqFileName" class="muted small"></span></p>
+      <label>Or paste it<textarea id="pqText" rows="5" class="mono" placeholder="-----BEGIN PGP PRIVATE KEY BLOCK-----"></textarea></label>
+      <label id="pqPassRow" class="hidden">Passphrase of the subkey in that file<input id="pqPass" type="password" autocomplete="off"></label>`,
+    ok: 'Use this subkey',
+    onOk: async () => {
+      const text = $('pqText').value.trim();
+      if (!picked && !text) throw new Error('Choose the file, or paste your exported key');
+      try {
+        const r = await call('pq:import', { ...(picked && !text ? picked : { text }), passphrase: $('pqPass').value || null });
+        toast('Now using your own post-quantum subkey …' + r.prettyFp.split(' ').slice(-2).join(' '));
+        refreshMe();
+      } catch (e) {
+        if (e.code === 'NEED_PASSPHRASE' || e.code === 'WRONG_PASSPHRASE') { $('pqPassRow').classList.remove('hidden'); setTimeout(() => $('pqPass').focus(), 30); }
+        throw e;
+      }
+    }
+  });
+  $('pqFile').onclick = async () => {
+    try {
+      const f = await call('pq:pickFile');
+      if (!f) return;
+      picked = f.text ? { text: f.text } : { b64: f.b64 };
+      $('pqFileName').textContent = f.name; $('pqText').value = ''; $('mErr').textContent = '';
+    } catch (e) { $('mErr').textContent = e.message; }
+  };
+  $('pqText').oninput = () => { if ($('pqText').value.trim()) { picked = null; $('pqFileName').textContent = ''; } };
+}
+
+/* 1.13.0: a new post-quantum subkey made by Seal Chat (also: back from your own one) */
+function pqRenewDialog(own) {
+  modal({
+    title: own ? 'Go back to a subkey made by Seal Chat' : 'Make a new post-quantum subkey',
+    html: `<p class="muted small">Seal Chat makes a new ML-KEM-768 + X25519 subkey for your key and retires the current one${own ? ' (the one you imported)' : ''}. Contacts switch to the new one by themselves; the retired one is kept only to open messages already on their way. Your Seal Chat ID doesn't change.</p>`,
+    ok: 'Make new subkey',
+    onOk: async () => {
+      const r = await call('pq:renew');
+      toast('New post-quantum subkey …' + r.prettyFp.split(' ').slice(-2).join(' '));
+      refreshMe();
+    }
+  });
 }
 
 function netPill(t, online) {

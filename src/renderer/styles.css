@@ -291,5 +291,6 @@ body.os-win32, body.os-linux { --font: "Segoe UI Variable Text", "Segoe UI", sys
 .pq-box.half { background: #10233a; border-color: #23476f; }
 .pq-box .mono { word-break: break-all; }
 .pq-set { margin: 6px 0 2px; }
+.pq-box .pq-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }   /* 1.13.0 */
 #cdSealId.flash { animation: sidFlash 1.5s ease-out; border-radius: 8px; }
 @keyframes sidFlash { 0% { background: rgba(60, 207, 145, .22); } 100% { background: transparent; } }
