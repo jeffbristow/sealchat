@@ -1,6 +1,18 @@
 =====================================================================
- SEAL CHAT 1.12.1 — private peer-to-peer chat over Tor, with PGP
+ SEAL CHAT 1.12.2 — private peer-to-peer chat over Tor, with PGP
 =====================================================================
+
+WHAT'S NEW IN 1.12.2   (an update file — please install this one)
+  • Fixes 1.12.1, which couldn't start: a typo in src/main/main.js (the
+    "My Seal Chat ID" answer for Seal Chat Web) was a syntax error. Your
+    Seal Chat then quietly ran the copy from your original installer (for
+    many people a much older version — fewer settings, no post-quantum
+    information, and Seal Chat Web couldn't connect). 1.12.2 is 1.12.1
+    with that line fixed. Updates are matched by version, so 1.12.2 is
+    installed normally even where 1.12.1 was set aside.
+  • Making an update file now (build/make-update.js) syntax-checks every
+    source file, and build/smoke-update.js starts the finished update the
+    way installed apps do; an update that wouldn't start is not made.
 
 WHAT'S NEW IN 1.12.1   (an update file + Seal Chat Web 1.5.0)
   • See your post-quantum key: Settings → You has a box under your key

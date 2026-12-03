@@ -1364,7 +1364,8 @@ function setupWeb() {
       myId: async () => {
         const id = peer && peer.myId();
         if (!id) throw new Error('Your ID appears once Seal Chat on your computer is connected to Tor');
-        return { id, handle: S().myHandle || '', pq: identity.hasPQ, pqName: pqc.NAME, qr: await QRCode.toDataURL(   // 1.12.1: pq (Seal Chat Web 1.5.0)id, { errorCorrectionLevel: 'M', width: 600, margin: 3, color: { dark: '#000000', light: '#ffffff' } }) };
+        // 1.12.1: pq (Seal Chat Web 1.5.0)
+        return { id, handle: S().myHandle || '', pq: identity.hasPQ, pqName: pqc.NAME, qr: await QRCode.toDataURL(id, { errorCorrectionLevel: 'M', width: 600, margin: 3, color: { dark: '#000000', light: '#ffffff' } }) };
       },
       checkId: async text => {
         const rs = await resolveAdd(text);                 // 1.8.0: also name@domain
