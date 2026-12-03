@@ -11,15 +11,21 @@
  * key or message made on a PC whose clock ran ahead was refused by the
  * other PC as "not valid yet" ("key cannot encrypt").
  *
+ * 1.12.0: POST-QUANTUM ENCRYPTION (pqc.js). Your key gets an extra
+ * ML-KEM-768 + X25519 encryption subkey (RFC 9980); your fingerprint and
+ * Seal Chat ID stay the same. Messages to contacts whose key has one are
+ * encrypted only to that subkey; others get classic encryption as before.
+ *
  * Sections:
  *   1. Reading keys
  *   1b. Clock tolerance (1.0.1)
- *   2. Your identity: create / import / unlock
+ *   2. Your identity: create / import / unlock (+ post-quantum subkey, 1.12.0)
  *   3. Encrypt + sign / decrypt + verify
  *   4. Fingerprint display helpers
  * ===================================================================== */
 
 const openpgp = require('openpgp');
+const pqc = require('./pqc');
 
 /* =================================================================
  * 1. READING KEYS
@@ -73,13 +79,24 @@ function after(created) {
   return new Date(Math.min(Math.max(t, now), now + MAX_SKEW));
 }
 
-/** { fp, name, email, created, canEncrypt, armored } for any public key. */
+/**
+ * { fp, name, email, created, canEncrypt, armored, pq, pqFps, keyState } for any public key.
+ * 1.12.0: armored keeps the key's verified post-quantum subkeys (OpenPGP.js
+ * alone would drop them); pq says whether it has one.
+ */
 async function describePublic(armored) {
   const key = await readPublic(armored);
   const uid = await primaryUser(key);
+  const date = checkDate(key);
   let canEncrypt = true;
-  try { await key.getEncryptionKey(undefined, checkDate(key)); } catch { canEncrypt = false; }
-  return { fp: key.getFingerprint().toUpperCase(), name: uid.name, email: uid.email, created: key.getCreationTime().toISOString(), canEncrypt, armored: key.armor() };
+  try { await key.getEncryptionKey(undefined, date); } catch { canEncrypt = false; }
+  const pq = await pqc.theirSubkeys(key, armored, date);
+  const fp = key.getFingerprint().toUpperCase();
+  return {
+    fp, name: uid.name, email: uid.email, created: key.getCreationTime().toISOString(), canEncrypt,
+    armored: await pqc.publicArmored(key, pq),
+    pq: pq.length > 0, pqFps: pq.map(s => s.fp), keyState: pqc.keyState(fp, pq.map(s => s.fp))
+  };
 }
 
 async function primaryUser(key) {
@@ -95,9 +112,11 @@ async function primaryUser(key) {
  * 2. YOUR IDENTITY
  * ================================================================= */
 class Identity {
-  constructor() { this.priv = null; this.pub = null; this.fp = null; this.name = ''; }
+  constructor() { this.priv = null; this.pub = null; this.fp = null; this.name = ''; this.pq = []; this._pass = null; this.privArmored = null; this.keyState = null; }
 
   get unlocked() { return !!(this.priv && this.priv.isDecrypted()); }
+  /** 1.12.0: has a usable post-quantum encryption subkey. */
+  get hasPQ() { return this.pq.length > 0; }
 
   /** Creates a new key. Returns the armored private key (encrypted with passphrase). */
   static async generate({ name, email, passphrase }) {
@@ -134,11 +153,40 @@ class Identity {
     this.pub = dec.toPublic();
     this.fp = dec.getFingerprint().toUpperCase();
     this.name = (await primaryUser(dec)).name;
-    this.pubArmored = this.pub.armor();
+    // 1.12.0: the post-quantum subkeys (unlocked with the same passphrase) go into the key you give out
+    this.privArmored = armoredPrivate;
+    this._pass = passphrase || '';
+    this.pq = await pqc.ownSubkeys(dec, armoredPrivate, this._pass, checkDate(dec));
+    this.pubArmored = await pqc.publicArmored(this.pub, this.pq);
+    this.keyState = pqc.keyState(this.fp, this.pq.map(s => s.fp));
     return this;
   }
 
-  lock() { this.priv = null; }
+  lock() { this.priv = null; this.pq = []; this._pass = null; }
+
+  /**
+   * 1.12.0: adds a post-quantum (ML-KEM-768 + X25519) encryption subkey to
+   * your key and reloads it. Returns the new private key text to store.
+   */
+  async addPQ() {
+    if (!this.unlocked) throw new Error('Your key is locked');
+    const armored = await pqc.addSubkey(this.privArmored, this.priv, this._pass, new Date());
+    await this.load(armored, this._pass);
+    if (!this.hasPQ) throw new Error('The new post-quantum subkey could not be read back');
+    return armored;
+  }
+
+  /**
+   * 1.12.0: your other device sent your key with post-quantum subkeys this
+   * one doesn't have yet. Returns the merged private key text to store, or null.
+   */
+  async mergeKey(incomingArmored) {
+    if (!this.unlocked) throw new Error('Your key is locked');
+    const merged = await pqc.mergePrivate(this.privArmored, incomingArmored, this.priv, this._pass, checkDate(this.priv));
+    if (!merged) return null;
+    await this.load(merged, this._pass);
+    return merged;
+  }
 
   /** Detached signature over text (base64). Used to prove who is calling. */
   async signText(text) {
@@ -172,13 +220,28 @@ class Identity {
   /* =================================================================
    * 3. ENCRYPT / DECRYPT
    * ================================================================= */
-  /** Signs and encrypts obj (JSON) for one contact. Returns base64 of the binary OpenPGP message. */
-  async sealFor(recipientArmored, obj) {
+  /**
+   * Signs and encrypts obj (JSON) for one contact. Returns base64 of the binary OpenPGP message.
+   * 1.12.0: if their key has a post-quantum subkey, the message is encrypted
+   * ONLY to that (RFC 9980 §3.1). opts.classic forces classic encryption
+   * (used once, to hand a new post-quantum subkey to your other devices).
+   */
+  async sealFor(recipientArmored, obj, opts = {}) {
     if (!this.unlocked) throw new Error('Your key is locked');
     const recipient = await readPublic(recipientArmored);
+    const date = checkDate(recipient, this.priv);
     const message = await openpgp.createMessage({ text: JSON.stringify(obj) });
-    const bin = await openpgp.encrypt({ message, encryptionKeys: recipient, signingKeys: this.priv, format: 'binary', date: checkDate(recipient, this.priv) });
+    const pq = !opts.classic && pqc.backend() === 'shim' ? await pqc.theirSubkeys(recipient, recipientArmored, date) : [];
+    const bin = pq.length
+      ? await pqc.encrypt(pq[0], { message, signingKeys: this.priv, date })
+      : await openpgp.encrypt({ message, encryptionKeys: recipient, signingKeys: this.priv, format: 'binary', date });
     return Buffer.from(bin).toString('base64');
+  }
+
+  /** 1.12.0: would sealFor() use post-quantum encryption for this key? */
+  async pqFor(recipientArmored) {
+    if (pqc.backend() === 'off') return false;
+    try { const k = await readPublic(recipientArmored); return (await pqc.theirSubkeys(k, recipientArmored, checkDate(k))).length > 0; } catch { return false; }
   }
 
   /**
@@ -189,7 +252,11 @@ class Identity {
     if (!this.unlocked) throw new Error('Your key is locked');
     const bin = Buffer.from(String(b64), 'base64');
     const verificationKeys = senderArmored ? [await readPublic(senderArmored)] : [];
-    const { data, signatures } = await openpgp.decrypt({ message: await openpgp.readMessage({ binaryMessage: bin }), decryptionKeys: this.priv, verificationKeys, expectSigned: false });
+    // 1.12.0: a post-quantum session-key packet is opened here (OpenPGP.js can't yet)
+    const pq = pqc.backend() === 'shim' ? pqc.sessionKeyFor(bin, this.pq) : null;
+    if (pq && pq.missing) throw new Error('This message is encrypted to a post-quantum key this device does not have yet');
+    const how = pq ? { sessionKeys: pq.sessionKey } : { decryptionKeys: this.priv };
+    const { data, signatures } = await openpgp.decrypt({ message: await openpgp.readMessage({ binaryMessage: bin }), ...how, verificationKeys, expectSigned: false });
     let valid = false, signedBy = null;
     if (senderArmored && signatures.length) {
       try { await signatures[0].verified; valid = true; }
@@ -199,7 +266,7 @@ class Identity {
           const sig = await signatures[0].signature;
           const created = sig && sig.packets[0] && sig.packets[0].created;
           const date = after(new Date(Math.max(created ? created.getTime() : 0, checkDate(verificationKeys[0]).getTime() - 1000)));
-          const r2 = await openpgp.decrypt({ message: await openpgp.readMessage({ binaryMessage: bin }), decryptionKeys: this.priv, verificationKeys, expectSigned: false, date });
+          const r2 = await openpgp.decrypt({ message: await openpgp.readMessage({ binaryMessage: bin }), ...how, verificationKeys, expectSigned: false, date });
           await r2.signatures[0].verified; valid = true;
         } catch { valid = false; }
       }
@@ -207,7 +274,7 @@ class Identity {
     }
     let obj;
     try { obj = JSON.parse(data); } catch { throw new Error('Unreadable message'); }
-    return { obj, signedBy, valid, signerKeyIds: signatures.map(s => s.keyID.toHex()) };
+    return { obj, signedBy, valid, signerKeyIds: signatures.map(s => s.keyID.toHex()), pq: !!pq };
   }
 }
 

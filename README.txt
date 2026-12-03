@@ -1,6 +1,44 @@
 =====================================================================
- SEAL CHAT 1.11.0 — private peer-to-peer chat over Tor, with PGP
+ SEAL CHAT 1.12.0 — private peer-to-peer chat over Tor, with PGP
 =====================================================================
+
+WHAT'S NEW IN 1.12.0   (an update file + a new Android APK)
+  • Post-quantum encryption (RFC 9980, June 2026). Someone recording
+    your messages today couldn't read them later with a quantum
+    computer: messages are encrypted with ML-KEM-768 + X25519, and an
+    attacker has to break both.
+  • On the first unlock after the update your key gets one extra
+    encryption subkey of that kind. Your fingerprint and Seal Chat ID
+    do NOT change (the subkey is signed by your key), and the key you
+    export or back up carries it, in the standard RFC 9980 format.
+  • Messages to a contact whose key has one are encrypted ONLY to it
+    (adding a classic key too would undo the protection). Contacts on
+    older versions keep classic encryption. Contact details →
+    "Encryption" shows which one you have with each contact.
+  • Contacts notice your new subkey by themselves: each connection says
+    which key you have now ("kh"), and their Seal Chat fetches it again.
+  • Linked devices: your key only gets the subkey once all your devices
+    run 1.12.0 (they say so when they come online); then the device that
+    made it hands the key to the others (that one hand-over is sent with
+    classic encryption — the others can't open post-quantum messages
+    before they have the subkey). If two devices make one at the same
+    time, every device keeps both.
+  • OpenPGP.js (6.3.x) can't do this algorithm yet, so src/main/pqc.js
+    does the post-quantum part and OpenPGP.js the rest. Everything is
+    written in the RFC 9980 format, so when OpenPGP.js supports it,
+    switching is one constant (PREFER_NATIVE in pqc.js) once
+    test/pqc-test.js part F passes. Keys and messages made before stay
+    readable.
+  • Signing (who sent a message) is still classic Ed25519/RSA:
+    post-quantum signatures need a new v6 key (a new fingerprint), which
+    is a later step.
+  • New tests: test/pqc-test.js (the RFC's own test vectors, tampering,
+    linked devices, RSA keys …) and test/pqc-peer-test.js (two Seal Chats
+    switching over). Both also run in Electron and on Node 18.
+  • New dependency: @noble/post-quantum 0.4.1 (ML-KEM; the last version
+    that works with require() and Node 18). The next Android APK needs it
+    in sealchat-android/node/package.json too (update files carry their
+    own node_modules, so phones on update files already get it).
 
 WHAT'S NEW IN 1.11.0   (an update file only)
   • A contact's Seal ID now shows where you chat, not only in their
@@ -591,6 +629,11 @@ SECURITY NOTES
     its passphrase, they could read past messages they had recorded. Keep
     the key and backups safe. (Version 1.0 is built so session keys can be
     added later.)
+  • 1.12.0: messages between two Seal Chats that both have a post-quantum
+    subkey are safe against a future quantum computer (ML-KEM-768 +
+    X25519, RFC 9980). Other parts are still classic: signatures, Tor's
+    own encryption, invite codes / device linking, and Seal Chat Web's
+    connection to this computer.
   • Your contacts see your Seal Chat ID, but never your IP address or
     location (that's Tor's job).
   • Anyone who has your ID can send you a contact request. You can turn
@@ -613,6 +656,7 @@ FOR DEVELOPERS
     src/main/webaccess.js web access: wake checks, pairing, PIN, device API (1.4.0)
     src/main/webhttp.js   HTTPS to your website through Tor (1.4.0)
     src/main/sealid.js    Seal ID: verify a Seal ID chain, aliases, link to a Seal Chat ID (1.10.0)
+    src/main/pqc.js       post-quantum encryption: ML-KEM-768 + X25519 subkeys and messages, RFC 9980 (1.12.0)
     src/main/main.js      app window, tray, notifications, IPC
     src/renderer/*        the window (HTML/CSS/JS)
   Tor binaries: resources/tor/win-x64 (from the kmp-tor-resource project,

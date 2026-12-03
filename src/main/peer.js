@@ -162,8 +162,18 @@ const SYNC_BATCH = 200 * 1024;                              // bytes of events p
 // contact fields that belong to THIS device only (never copied between your devices)
 const LOCAL_FIELDS = new Set(['lastError', 'mailboxError', 'lastSeen', 'lastReached', 'lastMailbox', 'mailboxVia', 'profileSent', 'devicesSent', 'mboxSent',
   'olderVersion', 'holdOk', 'holdNo', 'noHold', 'lastDevice', 'unread', 'lastText', 'lastAt', 'lastDir', 'addressChecked',
-  'sealidInfo', 'sealidChecked']);                          // 1.10.0: each device checks a contact's Seal ID itself
+  'sealidInfo', 'sealidChecked',                            // 1.10.0: each device checks a contact's Seal ID itself
+  'keyStale']);                                             // 1.12.0
 const holdTag = fp => crypto.createHash('sha256').update('sealchat-hold-v1|' + String(fp).toUpperCase()).digest('hex').slice(0, 32);
+// 1.12.0: post-quantum encryption (pqc.js). PQ_LEVEL in the device 'hi' = "this device can use post-quantum keys".
+const PQ_LEVEL = 1;
+const cleanKh = kh => (typeof kh === 'string' && /^[0-9a-f]{16}$/.test(kh) ? kh : null);
+/** What we know about a contact's key after reading it (info from describePublic; kh = what they advertised). */
+function keyFacts(c, info, kh) {
+  c.pq = !!info.pq;
+  c.khSeen = cleanKh(kh) || info.keyState;
+  delete c.keyStale;
+}
 
 /* =================================================================
  * 1. IDS
@@ -336,9 +346,9 @@ class Peer extends EventEmitter {
       case 'hello': {
         if (st.outbound || st.hello) return;
         if (!/^[a-z2-7]{56}$/.test(f.onion || '') || !/^[0-9A-F]{40,64}$/.test(f.fp || '')) return fsk.destroy();
-        st.hello = { onion: f.onion, fp: f.fp };
+        st.hello = { onion: f.onion, fp: f.fp, kh: cleanKh(f.kh) };
         st.nonce = crypto.randomBytes(24).toString('hex');
-        fsk.send({ t: 'welcome', v: PROTO, onion: this.onion, fp: this.id.fp, nonce: st.nonce });
+        fsk.send({ t: 'welcome', v: PROTO, onion: this.onion, fp: this.id.fp, nonce: st.nonce, kh: this.id.keyState });   // 1.12.0: kh = which key (+ post-quantum subkeys) we have
         return;
       }
       case 'auth': {
@@ -355,6 +365,7 @@ class Peer extends EventEmitter {
         if (!good) return;
         st.authed = c.id;
         if (c.onion !== st.hello.onion) c.onion = st.hello.onion;      // proven by their signature
+        if (st.hello.kh && st.hello.kh !== c.khSeen) c.keyStale = st.hello.kh;   // 1.12.0: their key changed (e.g. a new post-quantum subkey): fetch it before the next send
         c.lastSeen = Date.now(); this.store.putContact(c);
         this.links.set(c.id, fsk);
         // they're online: if we were still dialling their old circuit, use this one instead
@@ -366,7 +377,7 @@ class Peer extends EventEmitter {
         return;
       }
       case 'getkey':
-        return fsk.send({ t: 'key', armored: this.id.pubArmored });
+        return fsk.send({ t: 'key', armored: this.id.pubArmored });    // (1.12.0: includes your post-quantum subkey)
       case 'sync':                                                      // 1.9.0: from one of your other devices
         return this._onSync(fsk, st, f);
       case 'req':
@@ -406,7 +417,7 @@ class Peer extends EventEmitter {
     if (c && (c.status === 'accepted' || c.status === 'pending-out')) {
       // we know them already (or we asked them too): accept automatically — after
       // checking their address really belongs to that key
-      c.publicKey = info.armored; c.keyName = info.name;
+      c.publicKey = info.armored; c.keyName = info.name; keyFacts(c, info, st.hello.kh);
       if (o.avatar !== undefined) c.sharedAvatar = cleanAvatar(o.avatar);
       c.onion = st.hello.onion;          // signed by their key: a new address (new PC) is fine
       if (c.status === 'pending-out') { c.status = 'accepted'; c.acceptedAt = Date.now(); }
@@ -430,6 +441,7 @@ class Peer extends EventEmitter {
       invite: (() => { const j = this.invites.joinFor(info.fp); return j ? { label: j.label, at: j.at } : undefined; })(),   // 1.8.0: came with your invite code
       addedAt: (c && c.addedAt) || Date.now(), lastSeen: Date.now(), verified: false
     };
+    keyFacts(c, info, st.hello.kh);
     this.store.putContact(c);
     reply(true);
     this.emit('contacts');
@@ -831,11 +843,13 @@ class Peer extends EventEmitter {
     if (slot) slot.connecting = null;
     sock.on('error', () => {});
     sock.setIdle(IDLE_OUT);
-    const w = await sock.request({ t: 'hello', v: PROTO, onion: this.onion, fp: this.id.fp }, f => f.t === 'welcome', 60e3);
+    const w = await sock.request({ t: 'hello', v: PROTO, onion: this.onion, fp: this.id.fp, kh: this.id.keyState }, f => f.t === 'welcome', 60e3);
     if (String(w.fp).toUpperCase() !== c.fp) {
       sock.destroy();
       throw Object.assign(new Error('The key at that address does not match the fingerprint in their ID — check the ID with them'), { fatal: true });
     }
+    const kh = cleanKh(w.kh);
+    if (kh && kh !== c.khSeen) c.keyStale = kh;                        // 1.12.0: their key changed (e.g. a new post-quantum subkey)
     // We dialled their .onion, so Tor guarantees who answered. Prove who WE are,
     // so they can send their messages back over this same connection.
     if (w.nonce && /^[0-9a-f]{48}$/.test(w.nonce)) {
@@ -862,11 +876,13 @@ class Peer extends EventEmitter {
       this._maybeShareProfile(c);
 
       // a) make sure we have their key, straight from their .onion
-      if (!c.publicKey || c.status === 'pending-out' && !c.requested || c.addressChecked === false) {
+      if (!c.publicKey || c.status === 'pending-out' && !c.requested || c.addressChecked === false || c.keyStale) {
         const k = await sock.request({ t: 'getkey' }, f => f.t === 'key', 60e3);
         const info = await describePublic(String(k.armored || ''));
         if (info.fp !== c.fp) throw Object.assign(new Error('Their key does not match the fingerprint in their ID — not added'), { fatal: true });
+        if (c.pq && !info.pq) this.log(`key ${c.fp.slice(0, 8)}: no post-quantum subkey any more — classic encryption from now on`);
         c.publicKey = info.armored; c.keyName = info.name; c.addressChecked = true;
+        keyFacts(c, info, c.keyStale);
         if (!c.name) c.name = info.name;
       }
 
@@ -1282,7 +1298,19 @@ class Peer extends EventEmitter {
     const v = this.store.vault, me = this.device;
     const known = (v.myDevices || []).find(d => d.id === me.id);
     if (!v.unlinked && (v.myDevices || []).length && (!known || known.onion !== this.onion)) this._devicesChanged().catch(e => this.log('devices: ' + e.message));
-    for (const d of this.siblings()) this._syncOut({ e: 'hi' }, d.id);
+    for (const d of this.siblings()) this._syncOut({ e: 'hi', pq: PQ_LEVEL }, d.id);
+  }
+
+  /** 1.12.0: can every one of your other devices use post-quantum keys (they said so in their 'hi')? */
+  siblingsReadyForPQ() {
+    const ok = this.store.vault.sibPq || {};
+    return this.siblings().every(d => ok[d.id] >= 1);
+  }
+  /** 1.12.0: your key got a post-quantum subkey → your other devices get the key (contacts notice via kh). */
+  pqChanged() {
+    const v = this.store.vault;
+    if (v.identity && v.identity.armored) this._syncOut({ e: 'idkey', armored: v.identity.armored });
+    this.emit('contacts');
   }
 
   /** Your device list changed: save it, and give it to contacts and your other devices. */
@@ -1428,7 +1456,10 @@ class Peer extends EventEmitter {
   }
   async _sendSync(sock, d, evs) {
     const id = newId();
-    const box = await this.id.sealFor(this.id.pubArmored, { k: 'sync', id, to: d.id, fromDev: this.device.id, evs, ts: Date.now() });
+    // 1.12.0: a batch that hands over a new post-quantum subkey is sent with classic encryption —
+    // the other device can't open post-quantum messages before it has that subkey
+    const classic = evs.some(x => x && (x.e === 'idkey' || (x.ev && x.ev.e === 'idkey')));
+    const box = await this.id.sealFor(this.id.pubArmored, { k: 'sync', id, to: d.id, fromDev: this.device.id, evs, ts: Date.now() }, { classic });
     const r = await sock.request({ t: 'sync', id, box }, f => (f.t === 'ack' || f.t === 'nack') && f.id === id, 120e3);
     if (r.t === 'nack') throw new Error('refused: ' + r.why);
   }
@@ -1488,7 +1519,7 @@ class Peer extends EventEmitter {
     if (!r.valid || o.k !== 'sync' || o.to !== this.device.id || o.fromDev !== st.self || !Array.isArray(o.evs)) return nack('bad');
     const touched = new Set();
     for (const ev of o.evs.slice(0, 5000)) {
-      try { const cid = await this._syncApply(ev); if (cid) touched.add(cid); }
+      try { const cid = await this._syncApply(ev, st.self); if (cid) touched.add(cid); }
       catch (e) { this.log('sync event ' + (ev && ev.e) + ': ' + e.message); }
     }
     fsk.send({ t: 'ack', id: f.id });
@@ -1496,13 +1527,21 @@ class Peer extends EventEmitter {
     this.emit('contacts');
   }
   /** One event from your other device. Returns the contact id whose chat changed (to redraw it). */
-  async _syncApply(ev) {
+  async _syncApply(ev, from) {
     if (!ev || typeof ev !== 'object') return null;
     const v = this.store.vault;
     const cid = String(ev.cid || '');
     const c = cid ? this.store.contact(cid) : null;
     switch (ev.e) {
-      case 'hi': case 'full': return null;
+      case 'hi': {
+        // 1.12.0: "this device can use post-quantum keys" — your key only gets one once all your devices can
+        if (from && Number(ev.pq) >= 1 && !(v.sibPq && v.sibPq[from] >= 1)) { v.sibPq = { ...(v.sibPq || {}), [from]: Number(ev.pq) }; this.store.saveVault(); this.emit('pq-check'); }
+        return null;
+      }
+      case 'full': return null;
+      case 'idkey':                                                    // 1.12.0: your key, with a post-quantum subkey your other device made
+        if (typeof ev.armored === 'string' && ev.armored.length < 256 * 1024) this.emit('idkey', ev.armored);
+        return null;
       case 'in': {
         const o = ev.o;
         if (!c || !c.publicKey || !o || typeof o !== 'object' || !o.from || String(o.from.fp).toUpperCase() !== c.fp || o.to !== this.id.fp || SYNC_SKIP.has(o.k)) return null;

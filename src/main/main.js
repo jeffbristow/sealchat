@@ -48,6 +48,7 @@ const { FileVault, isRisky, safeName } = require('./files');
 const lockLib = require('./applock');
 const { createBackup, readBackup } = require('./backup');
 const { readPackageJson, fs: ofs } = require('./asarinfo');
+const pqc = require('./pqc');                                // 1.12.0: post-quantum encryption (RFC 9980)
 
 /* =================================================================
  * 1. STARTUP
@@ -259,6 +260,46 @@ function setupPeer() {
   peer.on('settings', debounce(() => send('me', meInfo()), 300));
   peer.on('sealid', c => { checkContactSealId(c.id).catch(() => {}); });   // 1.10.0: a contact shared (or changed) their Seal ID
   peer.on('accepted', c => notify('Contact added', `${displayName(c)} accepted your request.`, () => { showWindow(); send('open', { contactId: c.id }); }));
+  // 1.12.0: post-quantum subkey — once all your devices can use one, and when another device made it
+  peer.on('pq-check', () => { maybeAddPQ().catch(() => {}); });
+  peer.on('idkey', armored => { mergeKeyFromDevice(armored).catch(e => console.error('post-quantum key from your other device:', e.message)); });
+}
+
+/* =================================================================
+ * 3b'. POST-QUANTUM SUBKEY (1.12.0) — see pqc.js
+ * On the first unlock after the update your key gets an ML-KEM-768 +
+ * X25519 encryption subkey (same fingerprint, same Seal Chat ID). With
+ * linked devices it waits until every one of them runs 1.12.0+ (they say
+ * so when they come online), then hands the key to them.
+ * ================================================================= */
+let pqBusy = null;
+function maybeAddPQ() {
+  if (pqBusy) return pqBusy;
+  pqBusy = (async () => {
+    try {
+      const v = store.vault.identity;
+      if (!v || !identity.unlocked || identity.hasPQ || pqc.backend() === 'off' || !peer) return;
+      if (!peer.siblingsReadyForPQ()) { console.log('post-quantum: waiting until all your devices run Seal Chat 1.12.0 or newer'); return; }
+      v.armored = await identity.addPQ();
+      store.saveVault(); store.flush();
+      console.log('post-quantum: your key now has an ' + pqc.NAME + ' encryption subkey');
+      if (peer) peer.pqChanged();
+      send('me', meInfo());
+    } catch (e) { console.error('post-quantum:', e.message); }
+    finally { pqBusy = null; }
+  })();
+  return pqBusy;
+}
+async function mergeKeyFromDevice(armored) {
+  const v = store.vault.identity;
+  if (!v || !identity.unlocked) return;
+  const merged = await identity.mergeKey(armored);
+  if (!merged) return;
+  v.armored = merged;
+  store.saveVault(); store.flush();
+  console.log('post-quantum: got the post-quantum subkey from your other device');
+  send('me', meInfo());
+  if (peer) peer.emit('contacts');
 }
 
 function displayName(c) { return (c && (c.nick || c.name || c.keyName)) || 'Contact'; }
@@ -280,7 +321,8 @@ function meInfo() {
     avatar: (store.vault.me || {}).avatar || null,                 // 1.2.0
     shareAvatar: (store.vault.me || {}).shareAvatar !== false,
     handle: S().myHandle || '',                                     // 1.8.0: your name@domain, if you set one
-    sealIdUrl: S().mySealId || ''                                  // 1.10.0: your Seal ID
+    sealIdUrl: S().mySealId || '',                                 // 1.10.0: your Seal ID
+    pq: identity.hasPQ, pqName: pqc.NAME                           // 1.12.0: your key has a post-quantum subkey
   };
 }
 
@@ -500,6 +542,7 @@ function registerIpc() {
     await identity.load(armored, passphrase);
     store.vault.identity = { armored, passphrase: remember ? passphrase : null, remember: !!remember, fp: identity.fp };
     store.saveVault(); store.flush();
+    await maybeAddPQ();                                                // 1.12.0
     if (displayNameIn) store.setSettings({ displayName: String(displayNameIn).slice(0, 80) });
     startPeer();
     return meInfo();
@@ -518,7 +561,8 @@ function registerIpc() {
     // binary keys are converted to text (armored) so they can be checked the same way
     if (!/-----BEGIN PGP/.test(buf.toString('latin1'))) {
       const openpgp = require('openpgp');
-      try { const k = await openpgp.readPrivateKey({ binaryKey: buf }); return k.armor(); }
+      // (armored as-is, not via k.armor(): that would drop a post-quantum subkey — 1.12.0)
+      try { await openpgp.readPrivateKey({ binaryKey: buf }); return openpgp.armor(openpgp.enums.armor.privateKey, buf); }
       catch { throw new Error('That file does not contain a PGP private key'); }
     }
     return buf.toString('utf8');
@@ -558,6 +602,7 @@ function registerIpc() {
     if (!v) throw new Error('No identity yet');
     await identity.load(v.armored, passphrase);
     if (remember) { v.passphrase = passphrase; v.remember = true; store.saveVault(); }
+    await maybeAddPQ();                                                // 1.12.0
     startPeer();
     return meInfo();
   });
@@ -595,6 +640,7 @@ function registerIpc() {
       requested: !!c.requested, failReason: c.failReason || null, nextTry: peer.nextAttempt(c.id),
       handle: c.handle || '', handleWarning: c.handleWarning || null,                         // 1.8.0: name@domain
       sealid: sealidView(c),                                                                 // 1.10.0: their Seal ID
+      pq: !!(c.pq && identity.unlocked),                                                     // 1.12.0: messages to them use post-quantum encryption
       invite: c.invite && c.status === 'pending-in' ? c.invite.label || 'an invite code' : null,  // 1.8.0: their request came with your invite
       viaInvite: c.viaInvite && c.status === 'pending-out' ? { multi: !!c.viaInvite.multi } : null,
       mailbox: !!c.mailbox, mailboxError: c.mailboxError || null,                            // 1.8.0: they have a mailbox
@@ -662,7 +708,8 @@ function registerIpc() {
     let key = null;
     if (c.publicKey) { try { const d = await describePublic(c.publicKey); key = { name: d.name, email: d.email, created: d.created }; } catch { /* ignore */ } }
     return { ...contactView(c), key, safety: safetyNumber(identity.fp, c.fp), myPrettyFp: prettyFp(identity.fp), sealId: `sealchat:${c.onion}:${c.fp}`,
-      devices: c.devices ? c.devices.devices.map(d => ({ id: d.id, name: d.name })) : null };   // 1.8.0
+      devices: c.devices ? c.devices.devices.map(d => ({ id: d.id, name: d.name })) : null,   // 1.8.0
+      mePq: identity.hasPQ, pqName: pqc.NAME };                                               // 1.12.0
   });
   // 1.8.0: this installation's device (groundwork for one ID on several devices)
   handle('mailbox:status', () => mailboxStatus());                       // 1.8.0
@@ -1045,7 +1092,7 @@ app.whenReady().then(async () => {
 
   // unlock your key automatically when its passphrase is remembered
   const v = store.vault.identity;
-  if (v && v.passphrase) { try { await identity.load(v.armored, v.passphrase); } catch (e) { console.error('auto-unlock failed:', e.message); } }
+  if (v && v.passphrase) { try { await identity.load(v.armored, v.passphrase); await maybeAddPQ(); } catch (e) { console.error('auto-unlock failed:', e.message); } }   // 1.12.0: + post-quantum subkey
   startTor();
 });
 

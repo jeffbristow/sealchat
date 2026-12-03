@@ -265,7 +265,7 @@ async function refreshMe() {
     try { const q = await call('qr:mine'); $('qrImg').src = q.dataUrl; $('qrBox').dataset.id = q.id; $('qrBox').classList.remove('hidden'); document.querySelector('#emptyPane .hero-icon').classList.add('hidden'); } catch { /* not yet */ }
   }
   osFix();
-  $('idFp').textContent = me.fp ? 'Your key fingerprint: ' + me.prettyFp : '';
+  $('idFp').textContent = me.fp ? 'Your key fingerprint: ' + me.prettyFp + (me.pq ? ' · 🛡 post-quantum encryption on' : '') : '';   // 1.12.0
   $('idHandle').textContent = me.handle ? 'Or they can add you by your name: ' + me.handle : '';   // 1.8.0
   $('idHandle').classList.toggle('hidden', !me.handle);
 }
@@ -997,6 +997,7 @@ async function contactDetails(id) {
       ${d.handleWarning ? `<p class="small" style="color:var(--amber)">⚠ ${esc(d.handleWarning)}</p>` : ''}
       ${d.sealid ? `<div id="cdSealId">${sealidHtml(d.sealid)}</div>` : ''}
       ${d.mailbox ? `<div class="kv"><span>Mailbox</span><span>📬 They have one — messages can be left for them while they're offline${d.mailboxError ? ' <span class="muted small">(last try: ' + esc(d.mailboxError) + ')</span>' : ''}</span></div>` : ''}
+      <div class="kv"><span>Encryption</span><span>${pqLine(d)}</span></div>
       <div class="kv"><span>Last reachable</span><span>${esc(ago(Math.max(d.lastReached || 0, d.lastSeen || 0)))}</span></div>
       ${d.devices ? `<div class="kv"><span>Their devices</span><span>${esc(d.devices.map(x => x.name).join(', '))}</span></div>` : ''}
       <h3 style="margin-top:14px">Picture</h3>
@@ -1054,6 +1055,14 @@ async function openSealIdDetails(id) {
   if (box) { box.scrollIntoView({ block: 'center' }); box.classList.add('flash'); setTimeout(() => box.classList.remove('flash'), 1600); }
 }
 $('chSealId').onclick = () => { if (currentId) openSealIdDetails(currentId); };
+
+/* 1.12.0: post-quantum encryption with this contact (both directions) */
+function pqLine(d) {
+  if (d.pq && d.mePq) return `🛡 Post-quantum (${esc(d.pqName)}) both ways`;
+  if (d.pq) return `🛡 Post-quantum for your messages to them (${esc(d.pqName)})`;
+  if (d.mePq) return 'Classic — their Seal Chat has no post-quantum key yet (it gets one in version 1.12.0)';
+  return 'Classic';
+}
 
 /* 1.10.0: a contact's Seal ID, as checked by this PC through Tor */
 const SID_LABELS = { web: 'Website', dns: 'Domain', github: 'GitHub', x: 'X', mastodon: 'Mastodon', bluesky: 'Bluesky', hackernews: 'Hacker News', reddit: 'Reddit', youtube: 'YouTube', facebook: 'Facebook' };
