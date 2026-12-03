@@ -1,6 +1,23 @@
 =====================================================================
- SEAL CHAT 1.12.0 — private peer-to-peer chat over Tor, with PGP
+ SEAL CHAT 1.12.1 — private peer-to-peer chat over Tor, with PGP
 =====================================================================
+
+WHAT'S NEW IN 1.12.1   (an update file + Seal Chat Web 1.5.0)
+  • See your post-quantum key: Settings → You has a box under your key
+    fingerprint — "Post-quantum encryption: on" with your subkey's
+    fingerprint, or why it isn't there yet (e.g. "waiting for your other
+    devices: Pixel 8" — open Seal Chat there so it updates too).
+  • Contacts with a post-quantum key stand out: a blue 🛡 next to their
+    name in the contact list, a "🛡 Post-quantum" label next to their name
+    at the top of the chat (click it for details), and a box at the top
+    of their contact details ("Post-quantum encryption, both ways", one
+    way, or "Classic encryption") with their subkey's fingerprint.
+  • Seal Chat Web 1.5.0 shows the same on your phone: the 🛡 in the chat
+    list and chat header, the box on the contact page, and a line on "My
+    Seal Chat ID". Update it from its admin.php → Updates.
+  • New tests: test/pq-ui-test.mjs (npm run test:pq-ui, the real app with
+    a real post-quantum subkey) and test/web-pq-ui-test.mjs (npm run
+    test:web-pq).
 
 WHAT'S NEW IN 1.12.0   (an update file + a new Android APK)
   • Post-quantum encryption (RFC 9980, June 2026). Someone recording

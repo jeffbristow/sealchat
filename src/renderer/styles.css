@@ -277,5 +277,19 @@ body.os-win32, body.os-linux { --font: "Segoe UI Variable Text", "Segoe UI", sys
 .sid-pill.bad, .sid-pill.checking { padding-left: 8px; }
 .sid-pill:hover { border-color: currentColor; }
 .sid-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* 1.12.1: post-quantum encryption at a glance (blue, so it isn't mistaken for "Verified") */
+.contact .pq-mark { flex: none; align-self: center; font-size: 12px; line-height: 1; color: var(--blue); }
+.badge.pq { background: #142a44; color: var(--blue); }
+.pq-pill { cursor: pointer; border: 1px solid transparent; font-family: inherit; }
+.pq-pill:hover { border-color: currentColor; }
+.pq-box { display: flex; gap: 12px; align-items: flex-start; border-radius: 10px; padding: 10px 12px; margin: 2px 0 12px; background: var(--bg-3, var(--bg-4)); border: 1px solid var(--line, transparent); font-size: 13px; }
+.pq-box .pq-ic { font-size: 22px; line-height: 1; flex: none; }
+.pq-box b { display: block; margin-bottom: 2px; }
+.pq-box.on { background: #10233a; border-color: #2c5a8f; }
+.pq-box.on b { color: var(--blue); }
+.pq-box.half { background: #10233a; border-color: #23476f; }
+.pq-box .mono { word-break: break-all; }
+.pq-set { margin: 6px 0 2px; }
 #cdSealId.flash { animation: sidFlash 1.5s ease-out; border-radius: 8px; }
 @keyframes sidFlash { 0% { background: rgba(60, 207, 145, .22); } 100% { background: transparent; } }

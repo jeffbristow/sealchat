@@ -1,7 +1,7 @@
 {
   "name": "sealchat",
   "productName": "Seal Chat",
-  "version": "1.12.0",
+  "version": "1.12.1",
   "description": "Private peer-to-peer chat over Tor with OpenPGP encryption",
   "main": "src/main/bootstrap.js",
   "author": {
@@ -25,7 +25,9 @@
     "postinstall": "node build/patch-openpgp.js",
     "test:electron": "node build/test-in-electron.js",
     "test:sealid-ui": "node test/sealid-ui-test.mjs",
-    "test:web-sealid": "node test/web-sealid-ui-test.mjs"
+    "test:pq-ui": "node test/pq-ui-test.mjs",
+    "test:web-sealid": "node test/web-sealid-ui-test.mjs",
+    "test:web-pq": "node test/web-pq-ui-test.mjs"
   },
   "dependencies": {
     "@noble/curves": "^1.9.7",

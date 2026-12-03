@@ -148,7 +148,7 @@
       <header class="chat-head">
         <div class="avatar" id="chAvatar"></div>
         <div class="ch-title">
-          <div class="row gap"><b id="chName"></b><span id="chVerified" class="badge ok hidden" title="You compared safety numbers">✔ Verified</span><button id="chSealId" class="sid-pill hidden" type="button"></button></div>
+          <div class="row gap"><b id="chName"></b><span id="chVerified" class="badge ok hidden" title="You compared safety numbers">✔ Verified</span><button id="chPq" class="badge pq pq-pill hidden" type="button">🛡 Post-quantum</button><button id="chSealId" class="sid-pill hidden" type="button"></button></div>
           <div id="chSub" class="muted small"></div>
         </div>
         <span class="spacer"></span>
@@ -189,6 +189,8 @@
       <label>Name shown to contacts<input id="sName" maxlength="80"></label>
       <div class="kv"><span>Seal Chat ID</span><span id="sId" class="mono small selectable"></span></div>
       <div class="kv"><span>Key fingerprint</span><span id="sFp" class="mono small selectable"></span></div>
+      <!-- 1.12.1: your post-quantum (ML-KEM-768 + X25519) encryption subkey -->
+      <div id="sPq" class="pq-box pq-set"></div>
       <!-- 1.8.0: your name@domain -->
       <label>Your name, if your website lists one <span class="muted small">(like ann@example.com — set it up on the Names panel of your Seal Chat Web setup page)</span>
         <div class="row gap"><input id="sHandle" class="grow" maxlength="120" placeholder="ann@example.com" spellcheck="false"><button id="sHandleSave" class="btn">Check &amp; save</button></div></label>

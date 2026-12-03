@@ -268,6 +268,34 @@ async function refreshMe() {
   $('idFp').textContent = me.fp ? 'Your key fingerprint: ' + me.prettyFp + (me.pq ? ' · 🛡 post-quantum encryption on' : '') : '';   // 1.12.0
   $('idHandle').textContent = me.handle ? 'Or they can add you by your name: ' + me.handle : '';   // 1.8.0
   $('idHandle').classList.toggle('hidden', !me.handle);
+  renderPqSetting(me);                                                   // 1.12.1
+}
+
+/* 1.12.1: Settings → You → your post-quantum key (or why there isn't one yet) */
+function renderPqSetting(m) {
+  const box = $('sPq'), p = m && m.pqInfo;
+  if (!box || !p) return;
+  const shortFp = fp => fp.split(' ').slice(-4).join(' ');
+  let cls = '', html;
+  if (p.subkeys.length) {
+    cls = 'on';
+    const k = p.subkeys[0];
+    html = `<b>Post-quantum encryption: on</b>
+      <div>Your key has an ${esc(p.name)} encryption subkey${p.subkeys.length > 1 ? ` (${p.subkeys.length}, made on different devices)` : ''}. Contacts on Seal Chat 1.12.0 or newer encrypt their messages to you with it. Your fingerprint and Seal Chat ID didn't change.</div>
+      <div class="muted small">Subkey <span class="mono selectable" title="${esc(k.prettyFp)}">…${esc(shortFp(k.prettyFp))}</span></div>`;   // (no date: subkeys are dated a day back, for PCs whose clocks run behind)
+  } else if (p.off) {
+    html = '<b>Post-quantum encryption: off</b><div class="muted small">Turned off on this computer (SEALCHAT_PQC=off).</div>';
+  } else if (p.locked) {
+    html = '<b>Post-quantum encryption</b><div class="muted small">Unlock your key to see it.</div>';
+  } else if (p.waiting.length) {
+    cls = 'half';
+    html = `<b>Post-quantum encryption: waiting for your other ${p.waiting.length === 1 ? 'device' : 'devices'}</b>
+      <div>Your key gets its post-quantum subkey once all your devices run Seal Chat 1.12.0 or newer. Still waiting for: <b style="display:inline">${p.waiting.map(esc).join(', ')}</b>. Open Seal Chat there and let it update; it's added within a few minutes after they come online.</div>`;
+  } else {
+    html = '<b>Post-quantum encryption: being added…</b><div class="muted small">Your key gets its post-quantum subkey in a moment.</div>';
+  }
+  box.className = 'pq-box pq-set ' + cls;
+  box.innerHTML = `<span class="pq-ic" aria-hidden="true">🛡</span><div>${html}</div>`;
 }
 
 function netPill(t, online) {
@@ -338,7 +366,7 @@ function contactRow(c, override) {
     : `<span class="sid-mark warn" title="${esc(sid.title)}">⚠</span>`;
   return `<div class="contact ${c.id === currentId ? 'active' : ''} ${c.status === 'pending-in' ? 'request' : ''}" data-id="${c.id}">
     ${avatarHtml(c)}
-    <div class="meta"><div class="top"><span class="nm">${esc(c.name)}</span>${mark}<span class="when">${shortWhen(c.lastAt)}</span></div>
+    <div class="meta"><div class="top"><span class="nm">${esc(c.name)}</span>${mark}${c.pq ? '<span class="pq-mark" title="Post-quantum encryption: your messages to them use ML-KEM-768 + X25519">🛡</span>' : ''}<span class="when">${shortWhen(c.lastAt)}</span></div>
     <div class="row gap"><span class="last grow">${esc(last)}</span>${c.unread ? `<span class="unread">${c.unread}</span>` : ''}</div></div></div>`;
 }
 
@@ -380,6 +408,8 @@ function renderChatHead(c) {
   $('chAvatar').outerHTML = avatarHtml(c).replace('class="avatar ', 'id="chAvatar" class="avatar ');
   $('chName').textContent = c.name;
   $('chVerified').classList.toggle('hidden', !c.verified);
+  $('chPq').classList.toggle('hidden', !c.pq);                              // 1.12.1: post-quantum badge
+  $('chPq').title = c.pq ? (me && me.pq ? 'Post-quantum encryption both ways (ML-KEM-768 + X25519). Click for details.' : 'Your messages to them are post-quantum encrypted (ML-KEM-768 + X25519). Click for details.') : '';
   const sid = sidState(c);                                                  // 1.11.0: Seal ID in the header
   const pill = $('chSealId');
   pill.classList.toggle('hidden', !sid);
@@ -989,6 +1019,7 @@ async function contactDetails(id) {
   modal({
     title: d.name, wide: true, ok: d.verified ? 'Mark as NOT verified' : 'Mark as verified', cancel: 'Close',
     html: `
+      ${pqBox(d)}
       <div class="kv"><span>Status</span><span>${esc({ accepted: 'Contact', 'pending-in': 'Wants to chat with you', 'pending-out': d.requested ? 'Waiting for them to accept' : 'Request not sent yet', blocked: 'Blocked', failed: 'Could not add' }[d.status] || d.status)}${d.verified ? ' · <span class="badge ok">✔ Verified</span>' : ' · <span class="badge warn">Not verified</span>'}</span></div>
       <div class="kv"><span>Their key</span><span>${esc(d.key ? d.key.name + (d.key.email ? ' <' + d.key.email + '>' : '') : '—')}</span></div>
       <div class="kv"><span>Fingerprint</span><span class="mono small selectable">${esc(d.prettyFp)}</span></div>
@@ -997,7 +1028,6 @@ async function contactDetails(id) {
       ${d.handleWarning ? `<p class="small" style="color:var(--amber)">⚠ ${esc(d.handleWarning)}</p>` : ''}
       ${d.sealid ? `<div id="cdSealId">${sealidHtml(d.sealid)}</div>` : ''}
       ${d.mailbox ? `<div class="kv"><span>Mailbox</span><span>📬 They have one — messages can be left for them while they're offline${d.mailboxError ? ' <span class="muted small">(last try: ' + esc(d.mailboxError) + ')</span>' : ''}</span></div>` : ''}
-      <div class="kv"><span>Encryption</span><span>${pqLine(d)}</span></div>
       <div class="kv"><span>Last reachable</span><span>${esc(ago(Math.max(d.lastReached || 0, d.lastSeen || 0)))}</span></div>
       ${d.devices ? `<div class="kv"><span>Their devices</span><span>${esc(d.devices.map(x => x.name).join(', '))}</span></div>` : ''}
       <h3 style="margin-top:14px">Picture</h3>
@@ -1055,13 +1085,19 @@ async function openSealIdDetails(id) {
   if (box) { box.scrollIntoView({ block: 'center' }); box.classList.add('flash'); setTimeout(() => box.classList.remove('flash'), 1600); }
 }
 $('chSealId').onclick = () => { if (currentId) openSealIdDetails(currentId); };
+$('chPq').onclick = () => { if (currentId) contactDetails(currentId); };   // 1.12.1
 
-/* 1.12.0: post-quantum encryption with this contact (both directions) */
-function pqLine(d) {
-  if (d.pq && d.mePq) return `🛡 Post-quantum (${esc(d.pqName)}) both ways`;
-  if (d.pq) return `🛡 Post-quantum for your messages to them (${esc(d.pqName)})`;
-  if (d.mePq) return 'Classic — their Seal Chat has no post-quantum key yet (it gets one in version 1.12.0)';
-  return 'Classic';
+/* 1.12.0 / 1.12.1: post-quantum encryption with this contact (both directions), as a box at the top of their details */
+function pqBox(d) {
+  const sub = d.key && d.key.pqFp ? `<div class="muted small">Their post-quantum subkey <span class="mono selectable">…${esc(d.key.pqFp.split(' ').slice(-4).join(' '))}</span></div>` : '';
+  if (d.pq && d.mePq) return `<div class="pq-box on"><span class="pq-ic" aria-hidden="true">🛡</span><div><b>Post-quantum encryption, both ways</b>
+    <div>Messages between you are encrypted with ${esc(d.pqName)} (RFC 9980): even someone who records them today couldn't read them later with a quantum computer.</div>${sub}</div></div>`;
+  if (d.pq) return `<div class="pq-box on"><span class="pq-ic" aria-hidden="true">🛡</span><div><b>Post-quantum encryption for your messages to them</b>
+    <div>Your messages are encrypted with ${esc(d.pqName)}. Their messages to you switch over once your key has its post-quantum subkey (Settings → You).</div>${sub}</div></div>`;
+  if (d.mePq) return `<div class="pq-box"><span class="pq-ic" aria-hidden="true">🔒</span><div><b>Classic encryption</b>
+    <div class="muted small">Their Seal Chat has no post-quantum key yet. Once they update to 1.12.0 or newer, both directions switch to post-quantum by themselves.</div></div></div>`;
+  return `<div class="pq-box"><span class="pq-ic" aria-hidden="true">🔒</span><div><b>Classic encryption</b>
+    <div class="muted small">Post-quantum encryption starts by itself once both of you run Seal Chat 1.12.0 or newer.</div></div></div>`;
 }
 
 /* 1.10.0: a contact's Seal ID, as checked by this PC through Tor */
@@ -1154,6 +1190,7 @@ async function openSettings(scrollTo) {
   const [s, m, info, lk, t] = await Promise.all([call('settings:get'), call('me:get'), call('app:info'), call('lock:status'), call('tor:status')]);
   $('sName').value = s.displayName || m.keyName || '';
   renderMyPic(m);
+  renderPqSetting(m);                                                    // 1.12.1
   $('sId').textContent = m.sealId || '(appears once connected to Tor)';
   $('sFp').textContent = m.prettyFp || '';
   $('sHandle').value = m.handle || '';                                   // 1.8.0

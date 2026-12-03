@@ -261,7 +261,7 @@ function setupPeer() {
   peer.on('sealid', c => { checkContactSealId(c.id).catch(() => {}); });   // 1.10.0: a contact shared (or changed) their Seal ID
   peer.on('accepted', c => notify('Contact added', `${displayName(c)} accepted your request.`, () => { showWindow(); send('open', { contactId: c.id }); }));
   // 1.12.0: post-quantum subkey — once all your devices can use one, and when another device made it
-  peer.on('pq-check', () => { maybeAddPQ().catch(() => {}); });
+  peer.on('pq-check', () => { maybeAddPQ().catch(() => {}); send('me', meInfo()); });   // (1.12.1: Settings shows who it's waiting for)
   peer.on('idkey', armored => { mergeKeyFromDevice(armored).catch(e => console.error('post-quantum key from your other device:', e.message)); });
 }
 
@@ -322,8 +322,20 @@ function meInfo() {
     shareAvatar: (store.vault.me || {}).shareAvatar !== false,
     handle: S().myHandle || '',                                     // 1.8.0: your name@domain, if you set one
     sealIdUrl: S().mySealId || '',                                 // 1.10.0: your Seal ID
-    pq: identity.hasPQ, pqName: pqc.NAME                           // 1.12.0: your key has a post-quantum subkey
+    pq: identity.hasPQ, pqName: pqc.NAME,                          // 1.12.0: your key has a post-quantum subkey
+    pqInfo: pqInfo()                                               // 1.12.1: details for Settings
   };
+}
+
+/** 1.12.1: your post-quantum subkey for Settings — the subkey(s), or why there isn't one yet. */
+function pqInfo() {
+  const subkeys = identity.unlocked ? identity.pq.map(s => ({ fp: s.fp, prettyFp: prettyFp(s.fp), created: s.created ? new Date(s.created).toISOString() : null })) : [];
+  let waiting = [];
+  if (identity.unlocked && !identity.hasPQ && peer) {
+    const ok = store.vault.sibPq || {};
+    waiting = peer.siblings().filter(d => !(ok[d.id] >= 1)).map(d => d.name || d.id.slice(0, 8));
+  }
+  return { name: pqc.NAME, off: pqc.backend() === 'off', locked: !identity.unlocked, subkeys, waiting };
 }
 
 /* =================================================================
@@ -706,7 +718,7 @@ function registerIpc() {
     const c = store.contact(id);
     if (!c) throw new Error('Unknown contact');
     let key = null;
-    if (c.publicKey) { try { const d = await describePublic(c.publicKey); key = { name: d.name, email: d.email, created: d.created }; } catch { /* ignore */ } }
+    if (c.publicKey) { try { const d = await describePublic(c.publicKey); key = { name: d.name, email: d.email, created: d.created, pqFp: d.pqFps[0] ? prettyFp(d.pqFps[0]) : null }; } catch { /* ignore */ } }   // 1.12.1: + their post-quantum subkey
     return { ...contactView(c), key, safety: safetyNumber(identity.fp, c.fp), myPrettyFp: prettyFp(identity.fp), sealId: `sealchat:${c.onion}:${c.fp}`,
       devices: c.devices ? c.devices.devices.map(d => ({ id: d.id, name: d.name })) : null,   // 1.8.0
       mePq: identity.hasPQ, pqName: pqc.NAME };                                               // 1.12.0
@@ -1332,7 +1344,7 @@ function setupWeb() {
     setSettings: p => store.setSettings(p),
     socksPort: () => (tor && tor.ready ? tor.socksPort : null),
     handler: {
-      me: () => ({ name: S().displayName || identity.name || '', avatar: smallAvatar((store.vault.me || {}).avatar) }),
+      me: () => ({ name: S().displayName || identity.name || '', avatar: smallAvatar((store.vault.me || {}).avatar), pq: identity.hasPQ }),   // 1.12.1: pq (Seal Chat Web 1.5.0)
       contacts: () => webContacts(),
       history: (cid, before) => {
         if (!store.contact(cid)) throw new Error('Unknown contact');
@@ -1352,7 +1364,7 @@ function setupWeb() {
       myId: async () => {
         const id = peer && peer.myId();
         if (!id) throw new Error('Your ID appears once Seal Chat on your computer is connected to Tor');
-        return { id, handle: S().myHandle || '', qr: await QRCode.toDataURL(id, { errorCorrectionLevel: 'M', width: 600, margin: 3, color: { dark: '#000000', light: '#ffffff' } }) };
+        return { id, handle: S().myHandle || '', pq: identity.hasPQ, pqName: pqc.NAME, qr: await QRCode.toDataURL(   // 1.12.1: pq (Seal Chat Web 1.5.0)id, { errorCorrectionLevel: 'M', width: 600, margin: 3, color: { dark: '#000000', light: '#ffffff' } }) };
       },
       checkId: async text => {
         const rs = await resolveAdd(text);                 // 1.8.0: also name@domain
@@ -1371,8 +1383,9 @@ function setupWeb() {
         const c = store.contact(cid);
         if (!c) throw new Error('Unknown contact');
         let key = null;
-        if (c.publicKey) { try { const d = await describePublic(c.publicKey); key = { name: d.name, email: d.email, created: d.created }; } catch { /* ignore */ } }
-        return { contact: webContacts().find(x => x.id === cid), theirName: c.name || c.keyName || '', nick: c.nick || '', key, safety: c.fp ? safetyNumber(identity.fp, c.fp) : null, prettyFp: prettyFp(c.fp), sealId: `sealchat:${c.onion}:${c.fp}`, failReason: c.failReason || null };
+        if (c.publicKey) { try { const d = await describePublic(c.publicKey); key = { name: d.name, email: d.email, created: d.created, pqFp: d.pqFps[0] ? prettyFp(d.pqFps[0]) : null }; } catch { /* ignore */ } }   // 1.12.1: + their post-quantum subkey
+        return { contact: webContacts().find(x => x.id === cid), theirName: c.name || c.keyName || '', nick: c.nick || '', key, safety: c.fp ? safetyNumber(identity.fp, c.fp) : null, prettyFp: prettyFp(c.fp), sealId: `sealchat:${c.onion}:${c.fp}`, failReason: c.failReason || null,
+          mePq: identity.hasPQ, pqName: pqc.NAME };                                                   // 1.12.1: Seal Chat Web 1.5.0 shows the encryption
       },
       contactAct: (cid, act, value) => {
         const c = store.contact(cid);
@@ -1588,7 +1601,8 @@ function webContacts() {
     unread: c.unread || 0, lastAt: c.lastAt || c.addedAt || 0, lastText: c.lastText || '', lastDir: c.lastDir || '',
     online: !!(peer && peer.links.has(c.id)) || !!(c.lastSeen && Date.now() - c.lastSeen < 5 * 60e3 && !c.lastError),
     lastSeen: c.lastSeen || 0,
-    sealid: webSealId(c)                                                     // 1.11.0: Seal Chat Web 1.4.0 shows it
+    sealid: webSealId(c),                                                    // 1.11.0: Seal Chat Web 1.4.0 shows it
+    pq: !!(c.pq && identity.unlocked)                                        // 1.12.1: their key has a post-quantum subkey (Seal Chat Web 1.5.0: 🛡)
   }));
 }
 
