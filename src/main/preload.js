@@ -33,7 +33,7 @@ const channels = new Set([
   'web:status', 'web:connect', 'web:disconnect', 'web:enable', 'web:pair', 'web:copyPairLink', 'web:approve', 'web:decline', 'web:cancelPair', 'web:removeDevice',
   'web:devicePush',  // 1.6.0 notifications per device
   'update:first', 'update:firstSkip',  // 1.6.0 first-run update
-  'me:sealIdCheck', 'me:setSealId', 'me:sealIdAttest', 'contacts:sealidCheck', 'contacts:sealidAccept'   // 1.10.0 Seal ID
+  'me:sealIdCheck', 'me:setSealId', 'me:sealIdAttest', 'me:sealIdKeyUpdate', 'contacts:sealidCheck', 'contacts:sealidAccept'   // 1.10.0 Seal ID
 ]);
 
 contextBridge.exposeInMainWorld('api', {

@@ -328,7 +328,7 @@ function pqImportDialog(fp) {
       try {
         const r = await call('pq:import', { ...(picked && !text ? picked : { text }), passphrase: $('pqPass').value || null });
         toast('Now using your own post-quantum subkey …' + r.prettyFp.split(' ').slice(-2).join(' '));
-        refreshMe();
+        refreshMe(); sealIdAfterPqChange();
       } catch (e) {
         if (e.code === 'NEED_PASSPHRASE' || e.code === 'WRONG_PASSPHRASE') { $('pqPassRow').classList.remove('hidden'); setTimeout(() => $('pqPass').focus(), 30); }
         throw e;
@@ -346,6 +346,13 @@ function pqImportDialog(fp) {
   $('pqText').oninput = () => { if ($('pqText').value.trim()) { picked = null; $('pqFileName').textContent = ''; } };
 }
 
+/** 1.14.0: after changing your subkey, your Seal ID (same key) needs the new one: check and offer the update. */
+async function sealIdAfterPqChange() {
+  try { me = { ...me, ...(await call('me:get')) }; } catch { return; }
+  const l = $('sSealIdPqLine'); if (l) l.remove();
+  checkMySealIdPq();
+}
+
 /* 1.13.0: a new post-quantum subkey made by Seal Chat (also: back from your own one) */
 function pqRenewDialog(own) {
   modal({
@@ -355,7 +362,7 @@ function pqRenewDialog(own) {
     onOk: async () => {
       const r = await call('pq:renew');
       toast('New post-quantum subkey …' + r.prettyFp.split(' ').slice(-2).join(' '));
-      refreshMe();
+      refreshMe(); sealIdAfterPqChange();
     }
   });
 }
@@ -1213,7 +1220,8 @@ $('sSealIdSave').onclick = async () => {
   if (v.ok) {
     try {
       const m = await call('me:setSealId', text); me = { ...me, ...m }; $('sSealId').value = m.sealIdUrl;
-      out.innerHTML = `<span style="color:var(--accent)">✓ ${esc(v.url)}${v.alias ? ' (found through ' + esc(v.alias) + ')' : ''} proves this Seal Chat ID${v.how === 'same-key' ? ' — it uses the same key' : ' — signed by your Seal Chat key'}.</span> Your contacts now see it in your contact details.`;
+      out.innerHTML = `<span style="color:var(--accent)">✓ ${esc(v.url)}${v.alias ? ' (found through ' + esc(v.alias) + ')' : ''} proves this Seal Chat ID${v.how === 'same-key' ? ' — it uses the same key' : ' — signed by your Seal Chat key'}.</span> Your contacts now see it in your contact details.` + sealIdPqHtml(v);
+      wireSealIdPq();
     } catch (e) { out.textContent = '⚠ ' + e.message; }
     return;
   }
@@ -1230,6 +1238,51 @@ $('sSealIdSave').onclick = async () => {
     <div class="row gap" style="margin-top:6px"><code class="grow mono small selectable" style="word-break:break-all">${esc(v.myId)}</code><button class="btn" id="sSealIdCopy">Copy</button></div>`;
   $('sSealIdCopy').onclick = () => call('clipboard:write', v.myId).then(() => toast('Copied'));
 };
+/* 1.14.0: does your Seal ID's copy of your key have your post-quantum subkey? One click sends it. */
+function sealIdPqHtml(v) {
+  const pq = v && v.pq;
+  if (!pq || !pq.sameKey || !pq.mine.length) return '';
+  if (!pq.needsUpdate) return `<div id="sSealIdPqLine" class="small" style="margin-top:6px">🛡 Your Seal ID shows your post-quantum subkey.</div>`;
+  const why = !pq.missing.length ? 'Your Seal ID still lists a post-quantum subkey you retired.'
+    : pq.theirs.length ? "Your Seal ID still has your old post-quantum subkey, not your current one."
+    : "Your Seal ID doesn't have your post-quantum subkey yet, so it doesn't show the 🛡 post-quantum mark.";
+  return `<div id="sSealIdPqLine" class="pq-box" style="margin-top:6px;display:block">${why}
+    <div class="pq-actions"><button class="btn mini" id="sSealIdPq">Update my Seal ID</button></div>
+    <div class="muted small">Sends your public key to your Seal ID, signed with your key — no Seal ID password needed. Your Seal ID only adds to its copy of your key. Needs Seal ID 1.6.0 or newer.</div></div>`;
+}
+function wireSealIdPq() {
+  const b = $('sSealIdPq');
+  if (!b) return;
+  b.onclick = async () => {
+    const line = $('sSealIdPqLine');
+    b.disabled = true; b.textContent = 'Sending through Tor…';
+    try {
+      const v = await call('me:sealIdKeyUpdate', $('sSealId').value.trim() || (me && me.sealIdUrl) || '');
+      if (v.pq && !v.pq.needsUpdate) { line.className = 'small'; line.style.marginTop = '6px'; line.innerHTML = '<span style="color:var(--accent)">✓ Updated.</span> 🛡 Your Seal ID now shows your post-quantum subkey.'; toast('Your Seal ID is updated'); }
+      else { line.insertAdjacentHTML('beforeend', '<div class="small">⚠ Your Seal ID took the key, but its copy still differs. Try again in a minute.</div>'); b.disabled = false; b.textContent = 'Update my Seal ID'; }
+    } catch (e) {
+      b.disabled = false; b.textContent = 'Update my Seal ID';
+      const old = line.querySelector('.pq-err'); if (old) old.remove();
+      line.insertAdjacentHTML('beforeend', `<div class="small pq-err">⚠ ${esc(e.message)}</div>`);
+    }
+  };
+}
+/** Settings open with a Seal ID set: check it in the background (through Tor) and offer the update. */
+let sealIdPqChecking = false;
+async function checkMySealIdPq() {
+  const url = me && me.sealIdUrl;
+  if (!url || sealIdPqChecking || !(me.pqInfo && me.pqInfo.subkeys && me.pqInfo.subkeys.length)) return;
+  sealIdPqChecking = true;
+  try {
+    const v = await call('me:sealIdCheck', url);
+    const out = $('sSealIdMsg');
+    if (!v.ok || !out || $('sSealId').value.trim() !== url || $('sSealIdPqLine')) return;
+    out.insertAdjacentHTML('beforeend', sealIdPqHtml(v));
+    wireSealIdPq();
+  } catch { /* offline or blocked: the Check & save button still shows it */ }
+  finally { sealIdPqChecking = false; }
+}
+
 // 1.8.0: name this device (shown to your contacts in their contact details)
 $('sDeviceRename').onclick = async e => {
   e.preventDefault();
@@ -1257,6 +1310,8 @@ async function openSettings(scrollTo) {
   $('sFp').textContent = m.prettyFp || '';
   $('sHandle').value = m.handle || '';                                   // 1.8.0
   $('sSealId').value = m.sealIdUrl || ''; $('sSealIdMsg').textContent = m.sealIdUrl ? '✓ Your contacts see this Seal ID in your contact details.' : '';   // 1.10.0
+  me = { ...me, ...m };
+  checkMySealIdPq();                                                     // 1.14.0: post-quantum subkey on your Seal ID?
   call('device:get').then(d => { $('sDevice').textContent = d ? d.name + ' · ' + d.id.slice(0, 8) : '—'; }).catch(() => {});   // 1.8.0
   loadDevices();                                                         // 1.9.0
   $('sRemember').checked = !!m.remember;

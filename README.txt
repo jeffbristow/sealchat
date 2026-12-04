@@ -2,6 +2,21 @@
  SEAL CHAT 1.13.0 — private peer-to-peer chat over Tor, with PGP
 =====================================================================
 
+WHAT'S NEW IN 1.14.0   (an update file)
+  • Your post-quantum subkey on your Seal ID. If your Seal ID uses the
+    same key as Seal Chat, Settings → Your Seal ID now checks whether your
+    Seal ID's copy of your key has your post-quantum subkey. If it
+    doesn't (or still has one you retired), "Update my Seal ID" sends your
+    public key there in one click. It's signed with your key, so no Seal ID
+    password is needed, and your Seal ID only ever adds to its copy. Your
+    Seal ID then shows the 🛡 post-quantum mark. Needs Seal ID 1.6.0+.
+  • After "Use my own subkey…" or "Make a new subkey…", Settings checks
+    your Seal ID again and offers the update.
+  • New tests: test/sealid-pq-test.js (in npm test, in Electron and on
+    Node 18), test/sealid-pq-ui-test.mjs (npm run test:sealid-pq-ui, the
+    real app window) and test/sealid-pq-live-test.js (npm run
+    test:sealid-pq-live, against a local Seal ID 1.6.0).
+
 WHAT'S NEW IN 1.13.0   (an update file)
   • Use your own post-quantum subkey. Seal Chat still makes one for you
     by itself, but if you'd rather make it yourself (in GnuPG, Sequoia or

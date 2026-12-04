@@ -482,8 +482,10 @@ async function mySealIdStatus(text) {
   const r = await sealid.resolve(text, lookupNet());
   const link = await sealid.sealChatLink(r.state, r.bundle, identity.fp);
   const myId = meInfo().sealId;
+  // 1.14.0: does your Seal ID's copy of your key have your post-quantum subkey?
+  const pq = await sealid.pqOnSealId(r.state, r.bundle, identity.fp, identity.pqActive.map(s => s.fp));
   return { r, link, view: { url: r.url, alias: r.alias, name: r.state.name, ok: link.ok, how: link.how, why: link.why,
-    needsSignature: !link.ok && !!link.handle, signHandle: link.handle, needsProof: !link.ok && !link.handle, myId } };
+    needsSignature: !link.ok && !!link.handle, signHandle: link.handle, needsProof: !link.ok && !link.handle, myId, pq } };
 }
 
 /* =================================================================
@@ -725,6 +727,14 @@ function registerIpc() {
     if (!s.view.needsSignature) throw new Error(`Add a “Seal Chat” proof with ${s.view.myId} in your Seal ID admin first`);
     await sealid.attest(s.r, s.view.signHandle, identity, lookupNet());
     return (await mySealIdStatus(text)).view;
+  });
+  // 1.14.0: send your public key (post-quantum subkeys, retirements) to your Seal ID, signed with it
+  handle('me:sealIdKeyUpdate', async text => {
+    const s = await mySealIdStatus(String(text || S().mySealId || ''));
+    if (!s.view.pq.sameKey) throw new Error("Your Seal ID uses a different key than Seal Chat, so there's nothing to update from here");
+    const res = await sealid.keyUpdate(s.r, identity, lookupNet());
+    const after = (await mySealIdStatus(s.r.url)).view;
+    return { ...after, updated: !!res.changed };
   });
   handle('contacts:sealidCheck', async id => { await checkContactSealId(id); const c = store.contact(id); return c ? sealidView(c) : null; });
   handle('contacts:sealidAccept', async id => {                    // trust a replaced Seal ID after checking with them

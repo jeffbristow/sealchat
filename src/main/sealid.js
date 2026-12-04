@@ -21,6 +21,12 @@
  *   ADD BY SEAL ID     Add contact → "id.example.com" or a domain the person
  *                      proved in their Seal ID ("example.com") → the Seal Chat
  *                      ID their Seal ID proves.
+ *   POST-QUANTUM       1.14.0: when your Seal ID uses the same key as Seal Chat,
+ *                      Seal Chat compares your post-quantum subkeys with the
+ *                      copy of your key on your Seal ID, and "Update my Seal ID"
+ *                      sends your public key there, signed with that key
+ *                      (api.php?a=key_update, Seal ID 1.6.0+). Seal ID only ever
+ *                      adds to its copy (new subkeys, retirements).
  *
  * Nothing here trusts the Seal ID's web server: the chain is verified here,
  * and a domain only counts as an alias if Seal Chat itself finds the proof.
@@ -38,6 +44,7 @@
 const crypto = require('crypto');
 const openpgp = require('openpgp');
 const { viaFallbacks, looksBlocked } = require('./webhttp');
+const pqc = require('./pqc');                                      // 1.14.0: post-quantum subkeys on your Seal ID
 
 /* =================================================================
  * 1. ADDRESSES, TOKENS
@@ -369,6 +376,48 @@ async function attest(r, handle, identity, net) {
   return true;
 }
 
+/**
+ * 1.14.0: your post-quantum subkeys vs. the ones on your Seal ID's copy of your key.
+ * mine: fingerprints of your active subkeys. → { sameKey, mine, theirs, missing, stale, needsUpdate }
+ */
+async function pqOnSealId(state, bundle, fp, mine) {
+  if (state.fp !== fp) return { sameKey: false, mine, theirs: [], missing: [], stale: [], needsUpdate: false };
+  let theirs = [];
+  const armored = bundle.keys && bundle.keys[fp];
+  if (typeof armored === 'string') {
+    try { theirs = (await pqc.theirSubkeys(await readKeyFp(armored, fp), armored)).map(s => s.fp); } catch { theirs = []; }
+  }
+  const missing = mine.filter(f => !theirs.includes(f));     // yours, not on your Seal ID yet
+  const stale = theirs.filter(f => !mine.includes(f));       // retired by you, still active there
+  return { sameKey: true, mine, theirs, missing, stale, needsUpdate: missing.length > 0 || stale.length > 0 };
+}
+
+/** The exact text Seal ID 1.6.0 checks (Chain::keyUpdateText). */
+const keyUpdateText = (url, fp, ts, key) => `sealid-key-update-v1|${url}|${fp}|${ts}|${crypto.createHash('sha256').update(key, 'utf8').digest('hex')}`;
+
+/**
+ * 1.14.0: send your public key (with its post-quantum subkeys and retirements) to your
+ * Seal ID, signed with that key. identity: { fp, pubArmored, signArmored(text) }.
+ * Returns Seal ID's answer { changed, pq, pq_retired }.
+ */
+async function keyUpdate(r, identity, net) {
+  if (r.state.fp !== identity.fp) throw new Error("Your Seal ID uses a different key, so Seal Chat can't update it");
+  const key = identity.pubArmored;
+  const ts = Math.floor(Date.now() / 1000);
+  const sig = await identity.signArmored(keyUpdateText(r.state.url, identity.fp, ts, key));
+  let res;
+  try {
+    res = await viaFallbacks(r.state.url + '/api.php?a=key_update', { method: 'POST', socksPort: net.socksPort || null, direct: !!net.direct, http: net.http,
+      allowHttp: !!net.allowHttp, timeoutMs: 60e3, maxBytes: 64 * 1024, body: JSON.stringify({ key, ts, sig }), headers: { 'Content-Type': 'application/json', Accept: 'application/json' } });
+  } catch (e) { throw new Error(`Couldn't reach your Seal ID: ${e.code === 'TOR_BLOCKED' ? 'it blocks visitors that come through Tor' : e.message}`); }
+  let j = null;
+  try { j = JSON.parse(res.body.toString('utf8')); } catch { /* not JSON */ }
+  if (res.status === 200 && j && j.ok) return j;
+  if (j && /Unknown action/i.test(j.error || '')) throw new Error('Your Seal ID is older than 1.6.0. Update it first (Seal ID admin → Settings → Updates), then try again');
+  if (res.status === 422 && j && /clock|time stamp/i.test(j.error || '')) throw new Error("Your Seal ID refused the update because this computer's clock is off. Check the date and time, then try again");
+  throw new Error(`Your Seal ID refused the update: ${(j && j.error) || 'HTTP ' + res.status}`);
+}
+
 /* =================================================================
  * 5. SUMMARY + PIN
  * ================================================================= */
@@ -401,4 +450,5 @@ function pinCheck(pin, state) {
 }
 
 module.exports = { normUrl, looksLikeAddress, token, proofText, parseSealChat, fetchBundle, aliasTargets, resolve, verifyChain, verifySig, attest,
+  pqOnSealId, keyUpdate, keyUpdateText,
   sealChatLink, provenSealChatIds, summary, pinOf, pinCheck };
